@@ -1785,13 +1785,33 @@ function initTitleGradientAnimation() {
     const el = document.querySelector('.rainbow-neon-text');
     if (!el) return;
 
+    // Tắt vòng lặp 60fps liên tục trên mobile/cảm ứng để tránh tụt FPS & nóng máy
+    const isMobileOrCoarse =
+        (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) ||
+        window.innerWidth <= 900 ||
+        (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    if (isMobileOrCoarse) {
+        el.style.backgroundPosition = '0% 0%';
+        return;
+    }
+
     let posX = 0;
+    let rafId = null;
     function animate() {
+        if (document.hidden) {
+            rafId = null;
+            return;
+        }
         posX = (posX + 0.7) % 300;
         el.style.backgroundPosition = `-${posX}% 0%`;
-        requestAnimationFrame(animate);
+        rafId = requestAnimationFrame(animate);
     }
-    requestAnimationFrame(animate);
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && rafId === null) {
+            rafId = requestAnimationFrame(animate);
+        }
+    });
+    rafId = requestAnimationFrame(animate);
 }
 
 initCurrencyInputs();

@@ -1,13 +1,15 @@
 /**
- * LỊCH LÀM VIỆC SỐ 2026 (Digital Shift Schedule)
- * Logic xoay ca: 5 ca Night (n) -> 1 Off -> 5 ca Mid (m) -> 2 Off -> 5 ca Day (d) -> 2 Off (Tổng 20 ngày)
+ * LỊCH LÀM VIỆC SỐ 2026 - 2027+ (Digital Shift Schedule)
+ * Logic xoay ca: 5 ca Night (n) -> FWD -> Off -> 5 ca Mid (m) -> Off -> 5 ca Day (d) -> FWD -> Off (Tổng 20 ngày)
+ * - Đến hết 31/12/2026: 8 kíp (A1, A2, B1, B2, C1, C2, D1, D2) + 5 ô ngoại lệ chuyển giao 29-31/12/2026
+ * - Từ 01/01/2027 trở đi: gộp thành 4 kíp (A, B, C, D) theo file Lịch 2027
  */
 
 (function () {
     let isScheduleOpen = false;
     let selectedTeam = localStorage.getItem('user_shift_team') || 'A1';
     let selectedMonth = new Date().getMonth() + 1; // Default current month (1-12)
-    let selectedYear = 2026;
+    let selectedYear = Math.min(2030, Math.max(2026, new Date().getFullYear()));
     let lastRenderedDateString = '';
 
     // Chu kỳ 20 ngày xoay ca chuẩn:
@@ -20,20 +22,63 @@
     // 18     : FWD (Nghỉ 1/2 chuyển Day -> Night)
     // 19     : Off (Nghỉ 2/2 chuyển Day -> Night)
     const CYCLE_LENGTH = 20;
+    const MS_PER_DAY = 86400000;
 
-    // Anchor Mốc Offset chuẩn xác từ ngày 01/08/2026 cho 8 Kíp
-    const TEAM_OFFSETS = {
-        'A1': 0,   // n n n n n FWD Off (5 Night -> FWD -> Off)
-        'A2': 2,   // n n n FWD Off (3 Night còn lại -> FWD -> Off)
-        'B1': 15,  // d d d FWD Off (3 Day còn lại -> FWD -> Off)
-        'B2': 17,  // d FWD Off (1 Day còn lại -> FWD -> Off)
-        'C1': 10,  // m m Off (2 Mid còn lại -> Off)
-        'C2': 12,  // Off d d d d d FWD Off (1 Off -> 5 Day -> FWD -> Off)
-        'D1': 5,   // FWD Off m m m m m Off (1 FWD -> 1 Off -> 5 Mid)
-        'D2': 7    // m m m m m Off (5 Mid -> Off)
+    // Anchor Mốc Offset chuẩn xác từ ngày 01/08/2026 cho 8 Kíp (đến hết 31/12/2026)
+    const TEAM_OFFSETS_2026 = {
+        'A1': 0,   // n n n n n FWD Off
+        'A2': 2,   // n n n FWD Off
+        'B1': 15,  // d d d FWD Off
+        'B2': 17,  // d FWD Off
+        'C1': 10,  // m m Off
+        'C2': 12,  // Off d d d d d FWD Off
+        'D1': 5,   // FWD Off m m m m m Off
+        'D2': 7    // m m m m m Off
     };
 
-    const ANCHOR_DATE = new Date(2026, 7, 1); // 01/08/2026
+    const ANCHOR_DATE_2026_UTC = Date.UTC(2026, 7, 1); // 01/08/2026
+
+    // 5 ô ngoại lệ chuyển giao ("Time change impact") ngày 29-31/12/2026 từ file Lịch 2027
+    const TRANSITION_OVERRIDES_DEC_2026 = {
+        '2026-12-29': { 'C2': 'Off' },
+        '2026-12-30': { 'D2': 'Off' },
+        '2026-12-31': { 'A2': 'Off', 'B2': 'Off', 'D2': 'd' }
+    };
+
+    // Từ 01/01/2027 trở đi: gộp 8 kíp -> 4 kíp (A, B, C, D)
+    const TEAM_OFFSETS_2027 = {
+        'A': 13,   // 01/01/2027: d (5d -> FWD -> Off -> 5n -> FWD -> Off -> 5m -> Off)
+        'B': 8,    // 01/01/2027: m (4m -> Off -> 5d -> ...)
+        'C': 3,    // 01/01/2027: n (2n -> FWD -> Off -> 5m -> ...)
+        'D': 18    // 01/01/2027: FWD (FWD -> Off -> 5n -> ...)
+    };
+
+    const ANCHOR_DATE_2027_UTC = Date.UTC(2027, 0, 1); // 01/01/2027
+
+    function normalizeTeamFor2027(team) {
+        if (!team) return team;
+        if (team === 'N' || team === 'ALL') return team;
+        const first = team.charAt(0).toUpperCase();
+        if (first === 'A' || first === 'B' || first === 'C' || first === 'D') return first;
+        return team;
+    }
+
+    function normalizeTeamFor2026(team) {
+        if (!team) return team;
+        if (team === 'A' || team === 'B' || team === 'C' || team === 'D') return team + '1';
+        return team;
+    }
+
+    function getShiftFromOffset(offset) {
+        if (offset >= 0 && offset <= 4) return 'n';       // 5 Night
+        if (offset === 5) return 'FWD';                   // FWD (Nghỉ 1/2 Night -> Mid)
+        if (offset === 6) return 'Off';                   // Off (Nghỉ 2/2 Night -> Mid)
+        if (offset >= 7 && offset <= 11) return 'm';      // 5 Mid
+        if (offset === 12) return 'Off';                  // Off (Nghỉ 1 Mid -> Day)
+        if (offset >= 13 && offset <= 17) return 'd';     // 5 Day
+        if (offset === 18) return 'FWD';                  // FWD (Nghỉ 1/2 Day -> Night)
+        return 'Off';                                     // Off (Nghỉ 2/2 Day -> Night)
+    }
 
     function getShiftForDate(team, targetDate) {
         if (team === 'N') {
@@ -43,23 +88,76 @@
             return 'Off'; // Sun
         }
 
-        if (!TEAM_OFFSETS.hasOwnProperty(team)) return 'Off';
+        const y = targetDate.getFullYear();
+        const m = targetDate.getMonth();
+        const d = targetDate.getDate();
+        const targetUtc = Date.UTC(y, m, d);
 
-        // Tính toán theo mốc chu kỳ 20 ngày
-        const diffTime = targetDate.getTime() - ANCHOR_DATE.getTime();
-        const diffDays = Math.floor(diffTime / (1000 * 3600 * 24));
+        // Từ 01/01/2027 trở đi: dùng lịch 4 kíp A, B, C, D
+        if (targetUtc >= ANCHOR_DATE_2027_UTC) {
+            const groupTeam = normalizeTeamFor2027(team);
+            if (!Object.prototype.hasOwnProperty.call(TEAM_OFFSETS_2027, groupTeam)) return 'Off';
 
-        let offset = (TEAM_OFFSETS[team] + diffDays) % CYCLE_LENGTH;
+            const diffDays = Math.round((targetUtc - ANCHOR_DATE_2027_UTC) / MS_PER_DAY);
+            let offset = (TEAM_OFFSETS_2027[groupTeam] + diffDays) % CYCLE_LENGTH;
+            if (offset < 0) offset += CYCLE_LENGTH;
+            return getShiftFromOffset(offset);
+        }
+
+        // Trước 01/01/2027: dùng lịch 8 kíp A1..D2 + kiểm tra ngoại lệ cuối tháng 12/2026
+        const team2026 = normalizeTeamFor2026(team);
+        const dateKey = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+        const dayOverride = TRANSITION_OVERRIDES_DEC_2026[dateKey];
+        if (dayOverride && Object.prototype.hasOwnProperty.call(dayOverride, team2026)) {
+            return dayOverride[team2026];
+        }
+
+        if (!Object.prototype.hasOwnProperty.call(TEAM_OFFSETS_2026, team2026)) return 'Off';
+
+        const diffDays = Math.round((targetUtc - ANCHOR_DATE_2026_UTC) / MS_PER_DAY);
+        let offset = (TEAM_OFFSETS_2026[team2026] + diffDays) % CYCLE_LENGTH;
         if (offset < 0) offset += CYCLE_LENGTH;
+        return getShiftFromOffset(offset);
+    }
 
-        if (offset >= 0 && offset <= 4) return 'n';       // 5 Night
-        if (offset === 5) return 'FWD';                   // FWD (Nghỉ 1/2 Night -> Mid)
-        if (offset === 6) return 'Off';                   // Off (Nghỉ 2/2 Night -> Mid)
-        if (offset >= 7 && offset <= 11) return 'm';      // 5 Mid
-        if (offset === 12) return 'Off';                  // Off (Nghỉ 1 Mid -> Day)
-        if (offset >= 13 && offset <= 17) return 'd';     // 5 Day
-        if (offset === 18) return 'FWD';                  // FWD (Nghỉ 1/2 Day -> Night)
-        return 'Off';                                     // Off (Nghỉ 2/2 Day -> Night)
+    function syncTeamSelectorForYear(year) {
+        const selTeam = document.getElementById('selShiftTeam');
+        if (!selTeam) return;
+
+        const is2027Plus = year >= 2027;
+        const desiredMode = is2027Plus ? '4' : '8';
+        if (selTeam.dataset.teamMode === desiredMode) return;
+
+        let currentVal = selTeam.value || selectedTeam;
+        const options = is2027Plus
+            ? [
+                { value: 'N', text: 'Shift N (Hành chính)' },
+                { value: 'A', text: 'Shift A (A1/A2)' },
+                { value: 'B', text: 'Shift B (B1/B2)' },
+                { value: 'C', text: 'Shift C (C1/C2)' },
+                { value: 'D', text: 'Shift D (D1/D2)' },
+                { value: 'ALL', text: '-- Tất cả 4 Shift --' }
+            ]
+            : [
+                { value: 'N', text: 'Shift N (Hành chính)' },
+                { value: 'A1', text: 'Shift A1' },
+                { value: 'A2', text: 'Shift A2' },
+                { value: 'B1', text: 'Shift B1' },
+                { value: 'B2', text: 'Shift B2' },
+                { value: 'C1', text: 'Shift C1' },
+                { value: 'C2', text: 'Shift C2' },
+                { value: 'D1', text: 'Shift D1' },
+                { value: 'D2', text: 'Shift D2' },
+                { value: 'ALL', text: '-- Tất cả 8 Shift --' }
+            ];
+
+        selTeam.innerHTML = options.map(o => `<option value="${o.value}">${o.text}</option>`).join('');
+        selTeam.dataset.teamMode = desiredMode;
+
+        const mappedVal = is2027Plus ? normalizeTeamFor2027(currentVal) : normalizeTeamFor2026(currentVal);
+        const valid = options.some(o => o.value === mappedVal);
+        selectedTeam = valid ? mappedVal : (is2027Plus ? 'A' : 'A1');
+        selTeam.value = selectedTeam;
     }
 
     function getShiftLabelAndClass(code) {
@@ -88,9 +186,10 @@
 
         if (!tbody) return;
 
-        if (selTeam) selectedTeam = selTeam.value;
         if (selMonth) selectedMonth = parseInt(selMonth.value, 10);
         if (selYear) selectedYear = parseInt(selYear.value, 10);
+        syncTeamSelectorForYear(selectedYear);
+        if (selTeam) selectedTeam = selTeam.value;
 
         // Cập nhật tiêu đề theo Năm được chọn
         const titleEl = document.getElementById('schedulePanelTitle');
@@ -129,12 +228,12 @@
                         const lD = lunar.getDay();
                         const lM = lunar.getMonth();
                         lunarDayStr = lD === 1 ? `${lD}/${lM}` : `${lD}`;
-                        
+
                         const sD = dateObj.getDate();
                         const sM = dateObj.getMonth() + 1;
                         let solarHols = [];
                         let lunarHols = [];
-                        
+
                         // Solar Holidays
                         const solarKey = `${sD}/${sM}`;
                         const SOLAR_HOLIDAYS = {
@@ -147,10 +246,10 @@
                             "20/11": "Nhà giáo VN", "23/11": "Khởi nghĩa Nam Kỳ", "24/11": "Ngày VH VN", "22/12": "Thành lập QĐND",
                             "24/12": "Giáng sinh (Eve)", "25/12": "Giáng sinh"
                         };
-                        
+
                         if (SOLAR_HOLIDAYS[solarKey]) solarHols.push(SOLAR_HOLIDAYS[solarKey]);
                         if (sD === 1 && sM === 9) solarHols.push("Quốc Khánh"); // Additional day for National Day
-                        
+
                         // Lunar Holidays
                         const lunarKey = `${lD}/${lM}`;
                         const LUNAR_HOLIDAYS = {
@@ -158,13 +257,13 @@
                             "5/5": "Tết Đoan Ngọ", "15/7": "Lễ Vu Lan", "15/8": "Tết Trung Thu", "9/9": "Tết Trùng Cửu",
                             "10/10": "Tết Trùng Thập", "15/10": "Tết Hạ Nguyên", "23/12": "Ông Công Ông Táo"
                         };
-                        
+
                         if (LUNAR_HOLIDAYS[lunarKey]) lunarHols.push(LUNAR_HOLIDAYS[lunarKey]);
                         if ((lM === 12 && lD >= 29) || (lM === 1 && lD >= 1 && lD <= 5)) {
                             // Deduplicate if we already added Tet ND
                             if (!lunarHols.includes("Tết NĐ")) lunarHols.push("Tết NĐ");
                         }
-                        
+
                         const HOLIDAY_HISTORY = {
                             "Tết DL": "🎉 Tết Dương lịch (01/01)\nNgày đầu tiên của năm mới theo lịch Gregorius. Đánh dấu sự chuyển giao năm cũ và năm mới trên toàn thế giới.",
                             "Ngày HSSV VN": "🎓 Ngày Học sinh - Sinh viên Việt Nam (09/01)\nKỷ niệm ngày truyền thống của phong trào học sinh, sinh viên và Hội Sinh viên Việt Nam.",
@@ -209,7 +308,7 @@
                             "Ông Công Ông Táo": "🐟 Tiễn Ông Công Ông Táo (23/12 ÂL)\nNgày Táo Quân cưỡi cá chép bay về trời báo cáo Ngọc Hoàng về những việc làm, sinh hoạt của gia đình trong năm.",
                             "Tết NĐ": "🧨 Tết Nguyên Đán\nTết cổ truyền thiêng liêng và lớn nhất của Việt Nam. Là dịp gia đình sum vầy, tưởng nhớ tổ tiên, hy vọng năm mới an khang."
                         };
-                        
+
                         if (solarHols.length > 0) {
                             solarHolidayTitle = solarHols.map(h => HOLIDAY_HISTORY[h]).join('&#10;&#10;-------------------------&#10;&#10;');
                         }
@@ -217,13 +316,13 @@
                             lunarHolidayTitle = lunarHols.map(h => HOLIDAY_HISTORY[h]).join('&#10;&#10;-------------------------&#10;&#10;');
                         }
                     }
-                } catch(e) {}
-                
+                } catch (e) { }
+
                 let solarTitleAttr = solarHolidayTitle ? `title="${solarHolidayTitle}"` : "";
                 let solarStyle = solarHolidayTitle ? `color: #f9e2af; font-weight: bold; cursor: help;` : ``;
                 let solarStar = solarHolidayTitle ? `<span class="star-badge">★</span>` : '';
                 rowDaysHtml += `<th class="${todayClass}" style="${solarStyle}" ${solarTitleAttr}>${d < 10 ? '0' + d : d}${solarStar}</th>`;
-                
+
                 let lunarTitleAttr = lunarHolidayTitle ? `title="${lunarHolidayTitle}"` : "";
                 let lunarStyle = lunarHolidayTitle ? `color: #f9e2af; font-weight: bold; cursor: help;` : `color: #f38ba8; font-weight: normal;`;
                 let lunarStar = lunarHolidayTitle ? `<span class="star-badge">★</span>` : '';
@@ -236,10 +335,12 @@
             thead.innerHTML = rowDaysHtml + rowLunarDaysHtml + rowDaysOfWeekHtml;
         }
 
-        // 2. Render Rows cho từng Kíp (N, A1..D2)
+        // 2. Render Rows cho từng Kíp (N, A..D từ 2027 hoặc N, A1..D2 đến hết 2026)
         tbody.innerHTML = '';
-        const teamsToRender = selectedTeam === 'ALL' 
-            ? ['N', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2']
+        const teamsToRender = selectedTeam === 'ALL'
+            ? (selectedYear >= 2027
+                ? ['N', 'A', 'B', 'C', 'D']
+                : ['N', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2'])
             : [selectedTeam];
 
         let todayShiftInfo = null;
@@ -294,66 +395,71 @@
         return { code, timeStr };
     }
 
-function updateCurrentShiftSummary() {
-    const summaryText = document.getElementById('shiftSummaryText');
-    const teamSelect = document.getElementById('selShiftTeam');
-    const selectedTeam = teamSelect ? teamSelect.value : 'ALL';
-    
-    if (summaryText) {
-        const currentTodayDate = new Date();
-        const timeShift = getCurrentTimeShiftInfo();
-        const currentShiftInfo = getShiftLabelAndClass(timeShift.code);
+    function updateCurrentShiftSummary() {
+        const summaryText = document.getElementById('shiftSummaryText');
+        const teamSelect = document.getElementById('selShiftTeam');
+        const selectedTeam = teamSelect ? teamSelect.value : 'ALL';
 
-        if (selectedTeam === 'ALL') {
-            const allTeams = ['N', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2'];
-            const workingTeams = allTeams.filter(t => getShiftForDate(t, currentTodayDate) === timeShift.code);
+        if (summaryText) {
+            const currentTodayDate = new Date();
+            const timeShift = getCurrentTimeShiftInfo();
+            const currentShiftInfo = getShiftLabelAndClass(timeShift.code);
 
-            summaryText.innerHTML = `${currentShiftInfo.label} (${currentShiftInfo.time}) — <strong>Đang trực:</strong> ${workingTeams.length > 0 ? workingTeams.map(t => 'Shift ' + t).join(', ') : 'Không có'}`;
-        } else {
-            const shiftCode = getShiftForDate(selectedTeam, currentTodayDate);
-            const activeInfo = getShiftLabelAndClass(shiftCode);
-            summaryText.innerHTML = `Shift <strong>${selectedTeam}</strong> hôm nay (${currentTodayDate.getDate()}/${currentTodayDate.getMonth() + 1}): ${activeInfo.label} (${activeInfo.time})`;
+            if (selectedTeam === 'ALL') {
+                const isToday2027Plus = currentTodayDate.getFullYear() >= 2027;
+                const allTeams = isToday2027Plus
+                    ? ['N', 'A', 'B', 'C', 'D']
+                    : ['N', 'A1', 'A2', 'B1', 'B2', 'C1', 'C2', 'D1', 'D2'];
+                const workingTeams = allTeams.filter(t => getShiftForDate(t, currentTodayDate) === timeShift.code);
+
+                summaryText.innerHTML = `${currentShiftInfo.label} (${currentShiftInfo.time}) — <strong>Đang trực:</strong> ${workingTeams.length > 0 ? workingTeams.map(t => 'Shift ' + t).join(', ') : 'Không có'}`;
+            } else {
+                const displayTeam = currentTodayDate.getFullYear() >= 2027
+                    ? normalizeTeamFor2027(selectedTeam)
+                    : normalizeTeamFor2026(selectedTeam);
+                const shiftCode = getShiftForDate(displayTeam, currentTodayDate);
+                const activeInfo = getShiftLabelAndClass(shiftCode);
+                summaryText.innerHTML = `Shift <strong>${displayTeam}</strong> hôm nay (${currentTodayDate.getDate()}/${currentTodayDate.getMonth() + 1}): ${activeInfo.label} (${activeInfo.time})`;
+            }
+        }
+
+        // Cập nhật nhãn Tuần (WW) theo chuẩn Intel (Chủ nhật là .0, tuần bắt đầu từ Chủ nhật)
+        const wwBadge = document.getElementById('currentWwBadge');
+        if (wwBadge) {
+            const dObj = new Date();
+            const day = dObj.getDay(); // 0 (CN) -> 6 (T7)
+
+            const sunday = new Date(dObj.getFullYear(), dObj.getMonth(), dObj.getDate());
+            sunday.setDate(sunday.getDate() - day);
+
+            const year = sunday.getFullYear();
+            const jan1 = new Date(year, 0, 1);
+            const jan1Day = jan1.getDay();
+
+            const firstSunday = new Date(year, 0, 1);
+            firstSunday.setDate(firstSunday.getDate() - jan1Day);
+
+            const ww = Math.floor((sunday - firstSunday) / (7 * 24 * 60 * 60 * 1000)) + 1;
+
+            wwBadge.innerText = `WW${ww < 10 ? '0' + ww : ww}.${day}`;
         }
     }
-
-    // Cập nhật nhãn Tuần (WW) theo chuẩn Intel (Chủ nhật là .0, tuần bắt đầu từ Chủ nhật)
-    const wwBadge = document.getElementById('currentWwBadge');
-    if (wwBadge) {
-        const dObj = new Date();
-        const day = dObj.getDay(); // 0 (CN) -> 6 (T7)
-        
-        const sunday = new Date(dObj.getFullYear(), dObj.getMonth(), dObj.getDate());
-        sunday.setDate(sunday.getDate() - day);
-        
-        const year = sunday.getFullYear();
-        const jan1 = new Date(year, 0, 1);
-        const jan1Day = jan1.getDay();
-        
-        const firstSunday = new Date(year, 0, 1);
-        firstSunday.setDate(firstSunday.getDate() - jan1Day);
-        
-        const ww = Math.floor((sunday - firstSunday) / (7 * 24 * 60 * 60 * 1000)) + 1;
-        
-        wwBadge.innerText = `WW${ww < 10 ? '0' + ww : ww}.${day}`;
-    }
-}
 
     let scheduleAutoRefreshTimer = null;
 
     function startAutoRefreshTimer() {
         stopAutoRefreshTimer();
-        // Cập nhật real-time trạng thái ca hiện tại mỗi 1 giây (rất nhẹ vì chỉ update text)
+        // Cập nhật trạng thái ca mỗi 15 giây (nhẹ pin/CPU trên mobile, bỏ qua khi app ẩn)
         scheduleAutoRefreshTimer = setInterval(() => {
-            if (isScheduleOpen) {
+            if (isScheduleOpen && !document.hidden) {
                 if (new Date().toDateString() !== lastRenderedDateString) {
                     // Nếu đã qua ngày mới, render lại toàn bộ để cập nhật cột highlight
                     renderScheduleTable();
                 } else {
-                    // Nếu vẫn trong ngày cũ, chỉ update text cực nhẹ
                     updateCurrentShiftSummary();
                 }
             }
-        }, 1000);
+        }, 15000);
     }
 
     function stopAutoRefreshTimer() {
@@ -407,6 +513,8 @@ function updateCurrentShiftSummary() {
             if (mainYearInput && mainYearInput.value && selYear) {
                 selYear.value = mainYearInput.value;
             }
+            if (selYear) selectedYear = parseInt(selYear.value, 10) || selectedYear;
+            syncTeamSelectorForYear(selectedYear);
 
             renderScheduleTable();
             startAutoRefreshTimer();
@@ -523,7 +631,14 @@ function updateCurrentShiftSummary() {
 
         if (selYear) {
             selYear.value = selectedYear;
-            selYear.onchange = () => renderScheduleTable();
+            syncTeamSelectorForYear(selectedYear);
+            selYear.onchange = () => {
+                selectedYear = parseInt(selYear.value, 10) || selectedYear;
+                syncTeamSelectorForYear(selectedYear);
+                renderScheduleTable();
+            };
+        } else {
+            syncTeamSelectorForYear(selectedYear);
         }
 
         // Khi panel đang xoay 90 độ, menu <select> gốc của hệ điều hành KHÔNG xoay theo
@@ -559,6 +674,8 @@ function updateCurrentShiftSummary() {
             mainYear.addEventListener('change', () => {
                 if (selYear && mainYear.value) {
                     selYear.value = mainYear.value;
+                    selectedYear = parseInt(selYear.value, 10) || selectedYear;
+                    syncTeamSelectorForYear(selectedYear);
                     if (isScheduleOpen) renderScheduleTable();
                 }
             });

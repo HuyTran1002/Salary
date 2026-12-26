@@ -6320,6 +6320,77 @@ body.no-scroll {
     }
 }
 
+/* =========================================================
+   MOBILE GPU & SCROLL PERFORMANCE OPTIMIZATIONS
+   ========================================================= */
+@media (max-width: 900px), (pointer: coarse) {
+    body {
+        perspective: none !important;
+    }
+
+    /* Thay thế blur(80px) + float animation tốn GPU bằng gradient tĩnh nhẹ nhàng */
+    .background-3d {
+        background:
+            radial-gradient(circle at 12% 14%, rgba(99, 102, 241, 0.30) 0%, transparent 48%),
+            radial-gradient(circle at 88% 82%, rgba(236, 72, 153, 0.24) 0%, transparent 46%),
+            radial-gradient(circle at 46% 52%, rgba(139, 92, 246, 0.16) 0%, transparent 50%),
+            #0f172a !important;
+    }
+
+    .background-3d .shape {
+        display: none !important;
+        animation: none !important;
+        filter: none !important;
+    }
+
+    /* Tắt backdrop-filter nặng khi cuộn trên chip tầm trung/giá rẻ */
+    .glass-card,
+    .company-modal-box,
+    .cloud-sync-modal-box,
+    .history-detail-box,
+    .schedule-panel-left,
+    .mid-month-box,
+    .gear-config-box {
+        backdrop-filter: none !important;
+        -webkit-backdrop-filter: none !important;
+        background: rgba(20, 27, 45, 0.95) !important;
+        transform-style: flat !important;
+    }
+
+    .glass-card,
+    .screen,
+    .btn-3d,
+    .schedule-panel-left {
+        transition-duration: 0.2s !important;
+    }
+
+    .rainbow-neon-text {
+        filter: none !important;
+        will-change: auto !important;
+    }
+
+    button,
+    input,
+    select,
+    a {
+        touch-action: manipulation;
+    }
+
+    .schedule-table-container,
+    .modal-detail-scroll-area,
+    #registerScreen .glass-card,
+    #profileScreen .glass-card,
+    .schedule-panel-body {
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
+    }
+
+    .schedule-table-container {
+        contain: layout style;
+    }
+}
+
+
 
 
 
